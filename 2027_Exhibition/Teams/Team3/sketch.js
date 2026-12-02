@@ -1,10 +1,11 @@
-// Reactive Signs 2026 — Team 3 — glass brick
+// Reactive Signs 2026 — Team 3 — ribbed glass
 //
-// One big cross-ribbed glass brick fills the poster. Behind it floats an
+// A sheet of cross-ribbed glass covers the whole poster. Behind it floats an
 // abstract blob. Every rib of the glass is a small lens that shows a squeezed
 // copy of what lies behind it, so the blob breaks into repeated, scalloped
-// outlines. The tracked visitor is both the viewer and the sculptor: walking
-// changes the angle through the glass, and it morphs the blob.
+// outlines. The glass itself never changes. The tracked visitor changes what
+// is behind it: walking morphs the blob and shifts it, the way things behind
+// a window shift when you move.
 //
 // The poster is black, white and greys only: every tone below is a grey from
 // 0 (black) to 255 (white), and an image is shown in greyscale.
@@ -32,25 +33,15 @@ const BLOB = {
 };
 
 // --------------------------------------------------------------------- glass
-// Lengths are in bricks: 1 = the width of one brick (here: of the poster).
 const GLASS = {
-  cols: 1, // bricks across. 1 × 1 = one big brick,
-  rows: 1, // bricks down.   2 × 5 = a wall of square bricks
-  ribs: 14, // ribs across one brick; down the brick they keep the same size
+  ribs: 14, // ribs across the poster; down the poster they keep the same size
   pattern: "cross", // "cross", "vertical" or "horizontal" ribs
   squeeze: 4.2, // every rib shows a slice of the background this many ribs wide,
   //               squeezed to fit. 1 = flat glass, negative = the slice is mirrored
   seam: 0.14, // how round the groove between two ribs is (0 = knife sharp)
-  rim: 0.05, // clear border around the ribbed field
-  joint: 0.02, // mortar gap around a brick
-  corner: 0.04, // corner radius
-  thickness: 0.1, // how deep a brick is
-  depth: 0.35, // distance from the front of the glass to the background
   relief: 0.1, // light and shade on the ribs
-  shine: 0.1, // reflections of the light on the ribs
+  shine: 0.1, // reflection of the light on the ribs
   tone: 242, // grey of the glass itself (255 = perfectly clear)
-  mortar: 240, // grey of the joints
-  line: 24, // grey of the brick edges
 };
 
 // -------------------------------------------------------------------- viewer
@@ -60,6 +51,8 @@ const VIEWER = {
   near: 1.8, // closest viewing distance, in poster widths
   far: 4, // farthest viewing distance, in poster widths
   eyeHeight: 0.42, // eye level: 0 = top of the poster, 1 = bottom
+  depth: 0.35, // how far the background lies behind the glass, in poster widths.
+  //              More depth = it shifts further when the visitor moves, 0 = no shift
   smoothing: 0.2, // seconds the view takes to follow the visitor
 };
 
@@ -100,26 +93,18 @@ function draw() {
   backdrop.pop();
 
   // The glass in front of it.
-  const brick = width / GLASS.cols;
   glassLayer.shader(glassShader);
   glassShader.setUniform("uBackdrop", backdrop);
   glassShader.setUniform("uPoster", [width, height]);
   glassShader.setUniform("uBleed", margin);
   glassShader.setUniform("uPixel", 1 / pixelDensity());
-  glassShader.setUniform("uGrid", [GLASS.cols, GLASS.rows]);
   glassShader.setUniform("uRibs", ribCounts());
   glassShader.setUniform("uSqueeze", GLASS.squeeze);
   glassShader.setUniform("uSeam", GLASS.seam);
-  glassShader.setUniform("uRim", GLASS.rim * brick);
-  glassShader.setUniform("uJoint", GLASS.joint * brick);
-  glassShader.setUniform("uCorner", GLASS.corner * brick);
-  glassShader.setUniform("uThickness", GLASS.thickness * brick);
-  glassShader.setUniform("uDepth", GLASS.depth * brick);
   glassShader.setUniform("uRelief", GLASS.relief);
   glassShader.setUniform("uShine", GLASS.shine);
   glassShader.setUniform("uTone", GLASS.tone / 255);
-  glassShader.setUniform("uMortar", GLASS.mortar / 255);
-  glassShader.setUniform("uLine", GLASS.line / 255);
+  glassShader.setUniform("uDepth", VIEWER.depth * width);
   glassShader.setUniform("uEye", viewpoint(visitor.x, visitor.y));
   glassShader.setUniform("uEyeRef", viewpoint(0.5, 0.5));
   glassLayer.plane(width, height);
@@ -131,7 +116,7 @@ function draw() {
 
 // Follow the tracked position (x: left ↔ right across the room, y: 0 = far
 // from the screen, 1 = close to it), eased so tracking jitter does not make
-// the glass flicker.
+// the picture flicker.
 function followVisitor() {
   const x = constrain(poster.posNormal.x, 0, 1);
   const y = constrain(poster.posNormal.y, 0, 1);
@@ -228,21 +213,18 @@ function drawBlob(g) {
 
 // ------------------------------------------------------------------- glass
 
-// Ribs across and down one brick. Down the brick they get the same size as
+// Ribs across and down the poster. Down the poster they get the same size as
 // across, so the cross pattern is made of squares.
 function ribCounts() {
-  const brickW = width / GLASS.cols;
-  const brickH = height / GLASS.rows;
-  const border = brickW * (GLASS.joint + 2 * GLASS.rim);
   const across = Math.max(1, Math.round(GLASS.ribs));
-  const down = Math.max(1, Math.round((across * (brickH - border)) / (brickW - border)));
+  const down = Math.max(1, Math.round((across * height) / width));
   return [GLASS.pattern === "horizontal" ? 0 : across, GLASS.pattern === "vertical" ? 0 : down];
 }
 
-// The glass is computed per pixel. For each pixel the shader follows the line
-// of sight from the viewer through the brick: past the front ribs (vertical,
-// they bend the view sideways), past the back ribs (horizontal, they bend it
-// up and down) and on to the background, and shows the grey found there.
+// The glass is computed per pixel. The ribs are fixed to the poster: vertical
+// ribs bend the view sideways, horizontal ribs bend it up and down, and their
+// light and shade never move. Only the point of the background that a pixel
+// looks at depends on where the visitor stands.
 
 const GLASS_VERT = `
 precision highp float;
@@ -269,39 +251,19 @@ uniform sampler2D uBackdrop;
 uniform vec2 uPoster;      // poster size, px
 uniform float uBleed;      // extra backdrop around the poster, px
 uniform float uPixel;      // size of one screen pixel, in poster px
-uniform vec2 uGrid;        // bricks across, down
-uniform vec2 uRibs;        // ribs per brick: across (vertical ribs), down (horizontal ribs)
+uniform vec2 uRibs;        // ribs across (vertical ribs) and down (horizontal ribs), 0 = none
 uniform float uSqueeze;
 uniform float uSeam;
-uniform float uRim;        // px
-uniform float uJoint;      // px
-uniform float uCorner;     // px
-uniform float uThickness;  // px
-uniform float uDepth;      // px
 uniform float uRelief;
 uniform float uShine;
-uniform float uTone;       // greys, 0..1
-uniform float uMortar;
-uniform float uLine;
+uniform float uTone;       // grey of the glass, 0..1
+uniform float uDepth;      // distance from the glass to the backdrop, px
 uniform vec3 uEye;         // viewer: x, y on the poster plane, z = distance, px
-uniform vec3 uEyeRef;      // the viewpoint from which the backdrop lines up with the glass
+uniform vec3 uEyeRef;      // the viewpoint from which the backdrop sits exactly behind the poster
 
 const int SAMPLES = ${samples};
 const vec3 LIGHT = vec3(-0.45, -0.72, 0.53); // toward the light: upper left, in front of the glass
 const float MAX_SLOPE = 1.2;                 // steepest line of sight that is still followed
-
-// Distance to the edge of a rounded rectangle centred on the origin (negative inside).
-float roundRect(vec2 p, vec2 halfSize, float radius) {
-  vec2 q = abs(p) - halfSize + radius;
-  return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
-}
-
-// Direction that points out of the rounded rectangle at p.
-vec2 roundRectOut(vec2 p, vec2 halfSize, float radius) {
-  vec2 q = abs(p) - halfSize + radius;
-  vec2 n = (q.x > 0.0 && q.y > 0.0) ? normalize(q) : (q.x > q.y ? vec2(1.0, 0.0) : vec2(0.0, 1.0));
-  return n * sign(p);
-}
 
 // One rib, s counted in ribs. Returns x: how hard it pushes the view sideways
 // (-1..1, zero on the crest), y: 1 in the groove between two ribs.
@@ -317,86 +279,34 @@ float backdropAt(vec2 p) {
   return dot(texture2D(uBackdrop, clamp(uv, 0.0, 1.0)).rgb, vec3(0.299, 0.587, 0.114));
 }
 
+// How bright the light is reflected on a rib: a thin streak where the rib
+// faces halfway between the light and someone straight in front of the glass.
+float streak(float push, vec2 halfway) {
+  return pow(max(dot(normalize(vec2(0.55 * push, 1.0)), normalize(halfway)), 0.0), 260.0);
+}
+
 // The grey seen at point P of the poster.
 float look(vec2 P) {
-  vec2 pitch = uPoster / uGrid;
-  float px = uPoster.x / 480.0; // one pixel of the 480 px wide design
-
-  // Which brick, and where inside it (origin at the brick's centre).
-  vec2 cell = clamp(floor(P / pitch), vec2(0.0), uGrid - 1.0);
-  vec2 p = P - (cell + 0.5) * pitch;
-  vec2 faceHalf = 0.5 * pitch - 0.5 * uJoint;
-  float dFace = roundRect(p, faceHalf, uCorner);
-
-  if (dFace > 0.0) {
-    // Mortar, a little darker right next to the glass.
-    return uMortar * (1.0 - 0.12 * (1.0 - smoothstep(0.0, 2.5 * px, dFace)));
-  }
-
-  // Line of sight: how far it travels sideways per unit of depth.
-  vec3 toEye = vec3(uEye.xy - P, uEye.z);
-  vec2 slope = clamp(-toEye.xy / toEye.z, -MAX_SLOPE, MAX_SLOPE);
+  // Behind the glass: the line of sight from the viewer through P lands here
+  // on the backdrop. This is the only part that follows the visitor.
+  vec2 slope = clamp((P - uEye.xy) / uEye.z, -MAX_SLOPE, MAX_SLOPE);
   vec2 slopeRef = (P - uEyeRef.xy) / uEyeRef.z;
+  vec2 straight = P + (slope - slopeRef) * uDepth;
 
-  float depth = max(uDepth, uThickness * 1.05 + 1.0); // the backdrop lies behind the brick
-  float t1 = 0.12 * uThickness; // front ribs, on the inside of the front face
-  float t2 = 0.88 * uThickness; // back ribs, on the inside of the back face
+  // The glass: where P sits on its vertical and on its horizontal rib.
+  vec2 size = uPoster / max(uRibs, 1.0);
+  vec2 on = step(0.5, uRibs);
+  vec2 ribX = rib(P.x / size.x) * on.x;
+  vec2 ribY = rib(P.y / size.y) * on.y;
+  vec2 push = 0.5 * (uSqueeze - 1.0) * size * vec2(ribX.x, ribY.x);
 
-  vec2 zoneHalf = faceHalf - uRim;
-  float zoneCorner = uCorner * 0.7;
+  float grey = backdropAt(straight + push) * uTone;
 
-  // Front ribs run vertically and bend the view sideways.
-  vec2 p1 = p + slope * t1;
-  float width1 = 2.0 * zoneHalf.x / max(uRibs.x, 1.0);
-  float zone1 = roundRect(p1, zoneHalf, zoneCorner);
-  float in1 = (1.0 - smoothstep(-0.45 * width1, 0.0, zone1)) * step(0.5, uRibs.x);
-  vec2 rib1 = rib((p1.x + zoneHalf.x) / width1) * in1;
-  float push1 = 0.5 * (uSqueeze - 1.0) * width1 * rib1.x; // shift on the backdrop, px
-
-  // Back ribs run horizontally and bend the view up and down.
-  vec2 p2 = p + slope * t2 + vec2(push1 * (t2 - t1) / (depth - t1), 0.0);
-  float width2 = 2.0 * zoneHalf.y / max(uRibs.y, 1.0);
-  float zone2 = roundRect(p2, zoneHalf, zoneCorner);
-  float in2 = (1.0 - smoothstep(-0.45 * width2, 0.0, zone2)) * step(0.5, uRibs.y);
-  vec2 rib2 = rib((p2.y + zoneHalf.y) / width2) * in2;
-  float push2 = 0.5 * (uSqueeze - 1.0) * width2 * rib2.x;
-
-  // Does the line of sight leave through the back face, or hit a side wall first?
-  vec2 pBack = p + slope * uThickness;
-  float dBack = roundRect(pBack, faceHalf, uCorner);
-
-  float grey;
-  if (dBack > 0.0) {
-    float hit = clamp(dFace / (dFace - dBack), 0.0, 1.0); // how deep inside the brick
-    grey = uMortar * mix(0.95, 0.78, hit);
-  } else {
-    vec2 straight = P + (slope - slopeRef) * depth; // where the view lands without ribs
-    grey = backdropAt(straight + vec2(push1, push2));
-  }
-
-  // The glass itself: its tone, a lit and a shaded flank on every rib, dark grooves.
-  grey *= uTone;
-  grey *= 1.0 + uRelief * (rib1.x * LIGHT.x + 0.7 * rib2.x * LIGHT.y);
-  grey *= 1.0 - 0.75 * uRelief * (rib1.y + 0.7 * rib2.y);
-
-  // The light reflected on the ribs. It sits where a rib faces halfway
-  // between the light and the viewer, so it travels as the viewer moves.
-  vec3 halfway = normalize(LIGHT + normalize(toEye));
-  float tilt = 0.55;
-  float shine1 = pow(max(dot(normalize(vec2(tilt * rib1.x, 1.0)), normalize(halfway.xz)), 0.0), 260.0) * in1;
-  float shine2 = pow(max(dot(normalize(vec2(tilt * rib2.x, 1.0)), normalize(halfway.yz)), 0.0), 260.0) * in2;
-  grey += uShine * (shine1 + 0.6 * shine2);
-
-  // Edges of the ribbed fields, of the back face and of the front face.
-  grey = mix(grey, uLine, 0.1 * (1.0 - smoothstep(0.3 * px, 1.0 * px, abs(zone1))));
-  grey = mix(grey, uLine, 0.06 * (1.0 - smoothstep(0.3 * px, 1.0 * px, abs(zone2))));
-  grey = mix(grey, uLine, 0.28 * (1.0 - smoothstep(0.4 * px, 1.2 * px, abs(dBack))));
-
-  float inside = -dFace;
-  float facing = dot(roundRectOut(p, faceHalf, uCorner), LIGHT.xy); // > 0 on edges turned to the light
-  float bevel = smoothstep(1.2 * px, 2.0 * px, inside) * (1.0 - smoothstep(3.0 * px, 4.5 * px, inside));
-  grey = mix(grey, facing > 0.0 ? 1.0 : uLine, bevel * abs(facing) * 0.3);
-  grey = mix(grey, uLine, 0.9 * (1.0 - smoothstep(0.7 * px, 1.5 * px, inside)));
+  // A lit and a shaded flank on every rib, dark grooves, and a streak of light.
+  grey *= 1.0 + uRelief * (ribX.x * LIGHT.x + 0.7 * ribY.x * LIGHT.y);
+  grey *= 1.0 - 0.75 * uRelief * (ribX.y + 0.7 * ribY.y);
+  vec3 halfway = normalize(LIGHT + vec3(0.0, 0.0, 1.0));
+  grey += uShine * (streak(ribX.x, halfway.xz) * on.x + 0.6 * streak(ribY.x, halfway.yz) * on.y);
 
   return grey;
 }
