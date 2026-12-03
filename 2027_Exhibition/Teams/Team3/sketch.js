@@ -1,42 +1,53 @@
 // Reactive Signs 2026 — Team 3 — ribbed glass
 //
-// A sheet of cross-ribbed glass covers the whole poster. Behind it floats an
-// abstract blob. Every rib of the glass is a small lens that shows a squeezed
-// copy of what lies behind it, so the blob breaks into repeated, scalloped
-// outlines. The glass itself never changes. The tracked visitor changes what
-// is behind it: walking morphs the blob and shifts it, the way things behind
-// a window shift when you move.
+// A sheet of cross-ribbed glass covers the whole poster. Behind it stand
+// vertical bars that swell and thin along their length, as if something
+// flowed through them. Every rib of the glass is a small lens that shows a
+// squeezed copy of what lies behind it, so the bars break into repeated,
+// scalloped shapes. The glass itself never changes. The tracked visitor
+// steers the current in the bars: walking sideways sends the swellings across
+// the bars, walking toward the screen pulls them down, walking away pushes
+// them up. With nobody moving they drift slowly downward.
 //
 // The poster is black, white and greys only: every tone below is a grey from
 // 0 (black) to 255 (white), and an image is shown in greyscale.
 //
-// Change the look in the four blocks below. To put something else behind the
+// Change the look in the five blocks below. To put something else behind the
 // glass, edit drawBackdrop().
 
 // ---------------------------------------------------------------- background
 const BACKGROUND = {
   paper: 228, // grey of the background
-  ink: 8, // grey of the blob
-  image: "", // optional picture behind the blob, e.g. "assets/photo.jpg". "" = none.
+  ink: 8, // grey of the bars
+  image: '', // optional picture behind the bars, e.g. "assets/photo.jpg". "" = none.
 };
 
-// ---------------------------------------------------------------------- blob
-const BLOB = {
-  size: 0.66, // width of the blob, 1 = as wide as the poster
-  stretch: 2.25, // how much taller than wide
-  wobble: 0.55, // how far the outline strays from an oval (0 = a plain oval)
-  lobes: 1.6, // low = a few big bulges, high = many small ones
-  bands: 3, // 1 = solid blob, more = nested rings that alternate ink and paper
-  morphX: 2.4, // how much the shape changes when the visitor walks across the room
-  morphY: 1.8, // … and when they walk toward or away from the screen
-  seed: 7, // another number gives another family of shapes
+// ---------------------------------------------------------------------- bars
+const BARS = {
+  count: 8, // bars across the poster. The glass shows each one about four times
+  thin: 0.3, // width of a bar where it is thinnest, 1 = it touches its neighbours
+  thick: 0.5, // width where it is fully swollen
+  swellLength: 0.7, // how long a swelling is along a bar, in poster widths
+  swellSpread: 2.2, // how many neighbouring bars swell together
+  seed: 7, // another number gives another pattern of swellings
+};
+
+// ------------------------------------------------------------------- current
+// What flows through the bars and carries the swellings along.
+const CURRENT = {
+  idle: 0.065, // slow downward drift when nobody moves, in poster heights per second
+  across: 1, // a visitor walking the whole width of the room sends the swellings
+  //            this many poster widths sideways, in the same direction
+  along: 1, // a visitor walking the whole depth of the room sends them this many
+  //           poster heights down (toward the screen) or up (away from it)
+  inertia: 0.6, // seconds the current takes to pick up, and to calm down again
 };
 
 // --------------------------------------------------------------------- glass
 const GLASS = {
-  ribs: 14, // ribs across the poster; down the poster they keep the same size
-  pattern: "cross", // "cross", "vertical" or "horizontal" ribs
-  squeeze: 4.2, // every rib shows a slice of the background this many ribs wide,
+  ribs: 24, // ribs across the poster; down the poster they keep the same size
+  pattern: 'vertical', // "cross", "vertical" or "horizontal" ribs
+  squeeze: 3.2, // every rib shows a slice of the background this many ribs wide,
   //               squeezed to fit. 1 = flat glass, negative = the slice is mirrored
   seam: 0.14, // how round the groove between two ribs is (0 = knife sharp)
   relief: 0.1, // light and shade on the ribs
@@ -62,11 +73,13 @@ let backdrop; // what is behind the glass (2D), redrawn every frame
 let glassLayer; // the glass, rendered by a shader (WebGL)
 let glassShader;
 let picture; // BACKGROUND.image, once loaded
-let visitor; // smoothed tracked position, x and y from 0 to 1
+let visitor; // smoothed tracked position (x and y from 0 to 1) and how fast it moves
+const current = { x: 0, y: 0 }; // speed of the flow: across and down, in poster widths per second
+const flow = { x: 0, y: 0 }; // how far the current has carried the swellings, in poster widths
 
 async function setup() {
   createPosterCanvas();
-  noiseSeed(BLOB.seed);
+  noiseSeed(BARS.seed);
   noiseDetail(2, 0.5);
 
   if (BACKGROUND.image) {
@@ -83,6 +96,7 @@ async function setup() {
 function draw() {
   if (glassLayer.width !== width || glassLayer.height !== height) buildLayers();
   followVisitor();
+  steerCurrent();
 
   // Behind the glass. Drawn with the poster's top-left corner at (0, 0); the
   // backdrop itself is larger by `margin` on every side.
@@ -94,19 +108,19 @@ function draw() {
 
   // The glass in front of it.
   glassLayer.shader(glassShader);
-  glassShader.setUniform("uBackdrop", backdrop);
-  glassShader.setUniform("uPoster", [width, height]);
-  glassShader.setUniform("uBleed", margin);
-  glassShader.setUniform("uPixel", 1 / pixelDensity());
-  glassShader.setUniform("uRibs", ribCounts());
-  glassShader.setUniform("uSqueeze", GLASS.squeeze);
-  glassShader.setUniform("uSeam", GLASS.seam);
-  glassShader.setUniform("uRelief", GLASS.relief);
-  glassShader.setUniform("uShine", GLASS.shine);
-  glassShader.setUniform("uTone", GLASS.tone / 255);
-  glassShader.setUniform("uDepth", VIEWER.depth * width);
-  glassShader.setUniform("uEye", viewpoint(visitor.x, visitor.y));
-  glassShader.setUniform("uEyeRef", viewpoint(0.5, 0.5));
+  glassShader.setUniform('uBackdrop', backdrop);
+  glassShader.setUniform('uPoster', [width, height]);
+  glassShader.setUniform('uBleed', margin);
+  glassShader.setUniform('uPixel', 1 / pixelDensity());
+  glassShader.setUniform('uRibs', ribCounts());
+  glassShader.setUniform('uSqueeze', GLASS.squeeze);
+  glassShader.setUniform('uSeam', GLASS.seam);
+  glassShader.setUniform('uRelief', GLASS.relief);
+  glassShader.setUniform('uShine', GLASS.shine);
+  glassShader.setUniform('uTone', GLASS.tone / 255);
+  glassShader.setUniform('uDepth', VIEWER.depth * width);
+  glassShader.setUniform('uEye', viewpoint(visitor.x, visitor.y));
+  glassShader.setUniform('uEyeRef', viewpoint(0.5, 0.5));
   glassLayer.plane(width, height);
 
   image(glassLayer, 0, 0, width, height);
@@ -116,15 +130,42 @@ function draw() {
 
 // Follow the tracked position (x: left ↔ right across the room, y: 0 = far
 // from the screen, 1 = close to it), eased so tracking jitter does not make
-// the picture flicker.
+// the picture flicker, and note how fast the visitor is walking.
 function followVisitor() {
   const x = constrain(poster.posNormal.x, 0, 1);
   const y = constrain(poster.posNormal.y, 0, 1);
-  if (!visitor) visitor = { x, y };
+  if (!visitor) visitor = { x, y, speedX: 0, speedY: 0 };
 
-  const follow = VIEWER.smoothing > 0 ? 1 - Math.exp(-deltaTime / 1000 / VIEWER.smoothing) : 1;
+  const seconds = frameSeconds();
+  const follow = VIEWER.smoothing > 0 ? 1 - Math.exp(-seconds / VIEWER.smoothing) : 1;
+  const before = { x: visitor.x, y: visitor.y };
   visitor.x = lerp(visitor.x, x, follow);
   visitor.y = lerp(visitor.y, y, follow);
+  visitor.speedX = seconds > 0 ? (visitor.x - before.x) / seconds : 0; // room widths per second
+  visitor.speedY = seconds > 0 ? (visitor.y - before.y) / seconds : 0; // room depths per second
+}
+
+// The current that carries the swellings. Walking sideways sends it across
+// the bars, walking toward the screen pulls it down them, walking away pushes
+// it up. It has inertia, and without movement it settles into a slow downward
+// drift.
+function steerCurrent() {
+  const seconds = frameSeconds();
+  const tall = height / width;
+  const targetX = CURRENT.across * visitor.speedX;
+  const targetY = (CURRENT.idle + CURRENT.along * visitor.speedY) * tall;
+
+  const pickUp = CURRENT.inertia > 0 ? 1 - Math.exp(-seconds / CURRENT.inertia) : 1;
+  current.x = lerp(current.x, targetX, pickUp);
+  current.y = lerp(current.y, targetY, pickUp);
+  flow.x += current.x * seconds;
+  flow.y += current.y * seconds;
+}
+
+// Time since the last frame. Capped, so a tab that was in the background does
+// not come back with one huge step.
+function frameSeconds() {
+  return Math.min(deltaTime, 100) / 1000;
 }
 
 // The viewpoint for a tracked position: x, y on the poster plane and the
@@ -177,38 +218,55 @@ function drawBackdrop(g, margin) {
     );
   }
 
-  drawBlob(g);
+  drawBars(g, margin);
 }
 
-// An oval whose outline is pushed in and out by noise. Where the visitor
-// stands decides which part of the noise is read, so every spot in the room
-// has its own shape and walking morphs one into the next.
-function drawBlob(g) {
-  const radiusX = (BLOB.size * width) / 2;
-  const radiusY = radiusX * BLOB.stretch;
-  const morphX = (visitor.x - 0.5) * BLOB.morphX;
-  const morphY = (visitor.y - 0.5) * BLOB.morphY;
+// Vertical bars that swell and thin along their length. The swellings are a
+// field of noise laid over the poster. The current carries that field along,
+// so a swelling runs down a bar, or fades in one bar while it grows in the
+// next.
+function drawBars(g, margin) {
+  const count = Math.round(BARS.count);
+  if (count < 1) return;
 
-  const outline = [];
-  const points = 240;
-  for (let i = 0; i < points; i++) {
-    const angle = (i / points) * TWO_PI;
-    // noise() needs positive coordinates, hence the + 10. With two octaves
-    // (see noiseDetail in setup) it returns 0 … 0.75.
-    const n = noise(10 + morphX + BLOB.lobes * cos(angle), 10 + morphY + BLOB.lobes * sin(angle));
-    const reach = 1 + BLOB.wobble * 2 * (n / 0.75 - 0.5);
-    outline.push([cos(angle) * radiusX * reach, sin(angle) * radiusY * reach]);
-  }
+  const gap = width / count; // from the middle of one bar to the middle of the next
+  const extra = Math.ceil(margin / gap); // bars beyond the poster's edges, for the margin
+  const steps = 160; // outline points down each bar
+  const top = -margin;
+  const stepY = (height + 2 * margin) / steps;
 
-  // Nested copies of the outline, from the outside in.
   g.noStroke();
-  for (let band = 0; band < BLOB.bands; band++) {
-    const scale = 1 - band / BLOB.bands;
-    g.fill(band % 2 === 0 ? BACKGROUND.ink : BACKGROUND.paper);
+  g.fill(BACKGROUND.ink);
+  for (let i = -extra; i < count + extra; i++) {
+    const x = (i + 0.5) * gap;
+    const half = [];
+    for (let step = 0; step <= steps; step++) {
+      half.push(0.5 * gap * barWidth(x, top + step * stepY));
+    }
+
+    // Down the left edge, back up the right edge.
     g.beginShape();
-    for (const [x, y] of outline) g.vertex(width / 2 + x * scale, height / 2 + y * scale);
+    for (let step = 0; step <= steps; step++) g.vertex(x - half[step], top + step * stepY);
+    for (let step = steps; step >= 0; step--) g.vertex(x + half[step], top + step * stepY);
     g.endShape(CLOSE);
   }
+}
+
+// Width of a bar at a point of the poster, from BARS.thin to BARS.thick.
+function barWidth(x, y) {
+  const across = (x / width - flow.x) / Math.max(BARS.swellSpread / BARS.count, 0.001);
+  const along = (y / width - flow.y) / Math.max(BARS.swellLength, 0.001);
+  // With two octaves (see noiseDetail in setup) noise() returns 0 … 0.75.
+  const n = noise(noiseCoord(across), noiseCoord(along)) / 0.75;
+  const swell = constrain((n - 0.3) / 0.4, 0, 1);
+  return lerp(BARS.thin, BARS.thick, swell * swell * (3 - 2 * swell));
+}
+
+// p5's noise repeats every 4096 and is mirrored below zero. Keeping the
+// coordinate between 0 and 4096 lets the flow run on in any direction without
+// a visible seam.
+function noiseCoord(value) {
+  return ((value % 4096) + 4096) % 4096;
 }
 
 // ------------------------------------------------------------------- glass
@@ -218,7 +276,7 @@ function drawBlob(g) {
 function ribCounts() {
   const across = Math.max(1, Math.round(GLASS.ribs));
   const down = Math.max(1, Math.round((across * height) / width));
-  return [GLASS.pattern === "horizontal" ? 0 : across, GLASS.pattern === "vertical" ? 0 : down];
+  return [GLASS.pattern === 'horizontal' ? 0 : across, GLASS.pattern === 'vertical' ? 0 : down];
 }
 
 // The glass is computed per pixel. The ribs are fixed to the poster: vertical
