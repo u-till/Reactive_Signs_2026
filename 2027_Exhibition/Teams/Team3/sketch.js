@@ -41,7 +41,7 @@ const BARS = {
 // ------------------------------------------------------------------- current
 // What flows through the bars and carries the swellings along.
 const CURRENT = {
-  idle: 0.65, // slow downward drift when nobody moves, in poster heights per second
+  idle: 0.065, // slow downward drift when nobody moves, in poster heights per second
   across: 1, // a visitor walking the whole width of the room sends the swellings
   //            this many poster widths sideways, in the same direction
   along: 1, // a visitor walking the whole depth of the room sends them this many
