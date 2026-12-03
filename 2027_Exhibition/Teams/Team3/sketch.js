@@ -2,8 +2,9 @@
 //
 // A sheet of ribbed glass covers the whole poster. Behind it stand vertical
 // bars that swell and thin along their length, as if something flowed through
-// them. Every rib of the glass is a small lens that shows a squeezed copy of
-// what lies behind it.
+// them. Where a bar swells it also comes toward the viewer, so the bars bend
+// and catch the light like ribbons in space. Every rib of the glass is a
+// small lens that shows a squeezed copy of what lies behind it.
 //
 // The tracked visitor gives the picture its depth. Screen, glass and bars are
 // three layers, one behind the other. When the visitor walks sideways the
@@ -23,9 +24,11 @@
 
 // ---------------------------------------------------------------- background
 const BACKGROUND = {
-  paper: 228, // grey of the background
-  ink: 8, // grey of the bars
+  paper: 8, // grey of the background
+  ink: 228, // grey of the bars
   image: '', // optional picture behind the bars, e.g. "assets/photo.jpg". "" = none.
+  //            It is enlarged to cover everything a visitor can ever see behind
+  //            the glass, so only its middle part is in view at any one time
 };
 
 // ---------------------------------------------------------------------- bars
@@ -35,6 +38,10 @@ const BARS = {
   thick: 0.5, // width where it is fully swollen
   swellLength: 0.2, // how long a swelling is along a bar, in poster widths
   swellSpread: 2.2, // how many neighbouring bars swell together
+  relief: 0.45, // how far a swelling comes toward the viewer: 0 = flat bars,
+  //               1 = all the way to the eye. This bends the bars into ribbons
+  shade: 0.8, // how much a swelling is lit and a hollow falls into shadow
+  //             (0 = every bar one flat grey)
   seed: 7, // another number gives another pattern of swellings
 };
 
@@ -53,11 +60,11 @@ const CURRENT = {
 
 // --------------------------------------------------------------------- glass
 const GLASS = {
-  ribs: 5, // ribs across the poster; down the poster they keep the same size
+  ribs: 1, // ribs across the poster; down the poster they keep the same size
   pattern: 'vertical', // "cross", "vertical" or "horizontal" ribs
   squeeze: 3.2, // every rib shows a slice of the background this many ribs wide,
   //               squeezed to fit. 1 = flat glass, negative = the slice is mirrored
-  depth: 0.15, // how far the glass lies behind the screen, in poster widths. It
+  depth: 0.069, // how far the glass lies behind the screen, in poster widths. It
   //              slides sideways when the visitor walks sideways. 0 = it stays put
   seam: 0.14, // how round the groove between two ribs is (0 = knife sharp)
   relief: 0.1, // light and shade on the ribs
@@ -69,7 +76,7 @@ const GLASS = {
 // How the tracked position becomes depth. Lengths are in poster widths.
 const VIEWER = {
   roomWidth: 2.6, // sideways range the tracking covers
-  distance: 0.9, // how far the viewer stands from the screen. Smaller = the layers
+  distance: 0.345, // how far the viewer stands from the screen. Smaller = the layers
   //                slide further and the bars change size more
   eyeHeight: 0.42, // eye level: 0 = top of the poster, 1 = bottom
   depthNear: 0.01, // how far the bars lie behind the screen when the visitor is
@@ -118,7 +125,7 @@ function draw() {
   backdrop.push();
   backdrop.translate(margin + layer.x, margin + layer.y);
   backdrop.scale(layer.scale);
-  drawBackdrop(backdrop, visibleArea(layer, margin));
+  drawBackdrop(backdrop, visibleArea(layer, margin), vanishingPoint(layer));
   backdrop.pop();
 
   // The glass in front of it.
@@ -184,7 +191,11 @@ function frameSeconds() {
 // Where the viewer's eye is for a sideways position in the room (0 … 1): x and
 // y on the poster plane and the distance from it, in pixels.
 function eye(nx) {
-  return [width * (0.5 + (nx - 0.5) * VIEWER.roomWidth), height * VIEWER.eyeHeight, width * VIEWER.distance];
+  return [
+    width * (0.5 + (nx - 0.5) * VIEWER.roomWidth),
+    height * VIEWER.eyeHeight,
+    width * Math.max(VIEWER.distance, 0.05), // never right on the screen
+  ];
 }
 
 // How far the glass has slid sideways, in pixels. It lies a little behind the
@@ -192,7 +203,8 @@ function eye(nx) {
 // to the right when they walk to the right.
 function glassSlide() {
   const [eyeX, , distance] = eye(visitor.x);
-  return ((eyeX - width / 2) / distance) * GLASS.depth * width;
+  const depth = GLASS.depth * width;
+  return ((eyeX - width / 2) * depth) / Math.max(distance + depth, 1);
 }
 
 // Where the layer of bars appears on the screen. It lies further back than
@@ -202,14 +214,23 @@ function glassSlide() {
 // to its place on the poster: multiply by `scale`, then add `x` and `y`.
 function barsLayer() {
   const [eyeX, eyeY, distance] = eye(visitor.x);
-  const depth = (lerp(VIEWER.depthFar, VIEWER.depthNear, visitor.y) * width) / distance;
-  const middle = (0.5 * (VIEWER.depthFar + VIEWER.depthNear) * width) / distance;
-  const scale = 1 / Math.max(1 + depth - middle, 0.2);
+  const depth = lerp(VIEWER.depthFar, VIEWER.depthNear, visitor.y) * width; // behind the screen, px
+  const middle = 0.5 * (VIEWER.depthFar + VIEWER.depthNear) * width; // the same in mid-room
+  const reach = Math.max(distance + depth, 1); // from the eye to the bars
   return {
-    scale,
-    x: (eyeX * depth - (width / 2) * middle) * scale,
-    y: eyeY * (depth - middle) * scale,
+    scale: (distance + middle) / reach,
+    x: (eyeX * depth - (width / 2) * middle) / reach,
+    y: (eyeY * (depth - middle)) / reach,
+    eyeX,
+    eyeY,
   };
+}
+
+// The point of the layer that lies straight in front of the viewer's eye, in
+// the layer's own coordinates. Anything that comes toward the viewer appears
+// to move away from this point.
+function vanishingPoint(layer) {
+  return { x: (layer.eyeX - layer.x) / layer.scale, y: (layer.eyeY - layer.y) / layer.scale };
 }
 
 // The part of the layer that can be seen, in the layer's own coordinates.
@@ -272,8 +293,9 @@ function buildLayers() {
 // the layer: in the middle of the room (0, 0) to (width, height) is the
 // poster. `area` is the part of the layer that can be seen right now, which
 // is more than the poster when the layer lies far back or the visitor stands
-// to one side. Colours end up as greys.
-function drawBackdrop(g, area) {
+// to one side, and `vanish` is the point of it straight in front of the
+// viewer's eye. Colours end up as greys.
+function drawBackdrop(g, area, vanish) {
   g.background(BACKGROUND.paper);
 
   if (picture) {
@@ -291,38 +313,77 @@ function drawBackdrop(g, area) {
     );
   }
 
-  drawBars(g, area);
+  drawBars(g, area, vanish);
 }
 
-// Vertical bars that swell and thin along their length. The swellings are a
-// field of noise laid over the layer. The current carries that field along,
-// so a swelling runs down a bar, or fades in one bar while it grows in the
-// next.
-function drawBars(g, area) {
+// Vertical bars that swell and thin along their length, drawn as ribbons in
+// space. The swellings are a field of noise laid over the layer, and the
+// current carries that field along. Where a bar swells it also comes toward
+// the viewer: it looks wider there, it moves sideways, away from the
+// vanishing point (which is what bends the bar), and it catches more light.
+function drawBars(g, area, vanish) {
   const count = Math.round(BARS.count);
   if (count < 1) return;
 
-  const gap = width / count; // from the middle of one bar to the middle of the next
-  const first = Math.floor(area.left / gap) - 1; // one bar beyond what can be seen,
-  const last = Math.ceil(area.right / gap); //      on either side
-  const steps = 160; // outline points down each bar
-  const stepY = (area.bottom - area.top) / steps;
+  // How much larger (or smaller) a stretch of bar looks for a swelling from
+  // 0 to 1. A swelling of REST stays in the plane of the layer.
+  const REST = 0.35;
+  const relief = constrain(BARS.relief, 0, 1.2);
+  const zoom = (swell) => 1 / Math.max(1 - (swell - REST) * relief, 0.25);
 
-  g.noStroke();
-  g.fill(BACKGROUND.ink);
-  for (let i = first; i <= last; i++) {
+  // A sunken stretch is drawn closer to the vanishing point, so bars from a
+  // little outside the visible area can come into view.
+  const reach = 1 / zoom(0);
+  const left = vanish.x + (area.left - vanish.x) * reach;
+  const right = vanish.x + (area.right - vanish.x) * reach;
+
+  const gap = width / count; // from the middle of one bar to the middle of the next
+  const steps = 160; // outline points down each bar
+  const top = area.top;
+  const stepY = (area.bottom - area.top) / steps;
+  const swellSteps = (BARS.swellLength * width) / stepY; // steps along one swelling
+
+  // Bars far from the vanishing point first: a swelling that comes forward
+  // moves outward and has to cover its neighbour.
+  const bars = [];
+  for (let i = Math.floor(left / gap) - 1; i <= Math.ceil(right / gap); i++) bars.push(i);
+  bars.sort((a, b) => Math.abs((b + 0.5) * gap - vanish.x) - Math.abs((a + 0.5) * gap - vanish.x));
+
+  const ctx = g.drawingContext;
+  for (const i of bars) {
     const x = (i + 0.5) * gap;
     const speed = barSpeed(i);
-    const half = [];
-    for (let step = 0; step <= steps; step++) {
-      half.push(0.5 * gap * barWidth(x, area.top + step * stepY, speed));
-    }
+    const swells = [];
+    for (let step = 0; step <= steps; step++) swells.push(barSwell(x, top + step * stepY, speed));
 
-    // Down the left edge, back up the right edge.
-    g.beginShape();
-    for (let step = 0; step <= steps; step++) g.vertex(x - half[step], area.top + step * stepY);
-    for (let step = steps; step >= 0; step--) g.vertex(x + half[step], area.top + step * stepY);
-    g.endShape(CLOSE);
+    // Where each outline point appears, and how light it is there. Only the
+    // sideways part of the movement is used: moving points up and down as
+    // well would fold a bar over itself.
+    const points = swells.map((swell, step) => {
+      const z = zoom(swell);
+      const before = swells[Math.max(step - 1, 0)];
+      const after = swells[Math.min(step + 1, steps)];
+      const slope = ((after - before) / 2) * swellSteps; // > 0: the ribbon faces up, toward the light
+      const lit = constrain(0.3 + 0.7 * swell + 0.18 * slope, 0.1, 1);
+      return {
+        x: vanish.x + (x - vanish.x) * z,
+        y: top + step * stepY,
+        half: 0.5 * gap * lerp(BARS.thin, BARS.thick, swell) * z,
+        grey: Math.round(lerp(BACKGROUND.paper, BACKGROUND.ink, lerp(1, lit, constrain(BARS.shade, 0, 1)))),
+      };
+    });
+
+    // One shape per bar, filled with a gradient that follows the light down it.
+    const light = ctx.createLinearGradient(0, area.top, 0, area.bottom);
+    points.forEach((point, step) => {
+      light.addColorStop(step / steps, `rgb(${point.grey}, ${point.grey}, ${point.grey})`);
+    });
+    ctx.fillStyle = light;
+    ctx.beginPath();
+    for (let step = 0; step <= steps; step++) ctx.lineTo(points[step].x - points[step].half, points[step].y);
+    for (let step = steps; step >= 0; step--) ctx.lineTo(points[step].x + points[step].half, points[step].y);
+    ctx.closePath();
+    ctx.fill();
   }
 }
 
@@ -334,15 +395,15 @@ function barSpeed(i) {
   return 1 + CURRENT.variation * (2 * share - 1);
 }
 
-// Width of a bar at a point of the layer, from BARS.thin to BARS.thick.
-// `speed` is that bar's share of the downward flow.
-function barWidth(x, y, speed = 1) {
+// How swollen a bar is at a point of the layer, from 0 to 1. `speed` is that
+// bar's share of the downward flow.
+function barSwell(x, y, speed = 1) {
   const across = (x / width - flow.x) / Math.max(BARS.swellSpread / BARS.count, 0.001);
   const along = (y / width - flow.y * speed) / Math.max(BARS.swellLength, 0.001);
   // With two octaves (see noiseDetail in setup) noise() returns 0 … 0.75.
   const n = noise(noiseCoord(across), noiseCoord(along)) / 0.75;
   const swell = constrain((n - 0.3) / 0.4, 0, 1);
-  return lerp(BARS.thin, BARS.thick, swell * swell * (3 - 2 * swell));
+  return swell * swell * (3 - 2 * swell);
 }
 
 // p5's noise repeats every 4096 and is mirrored below zero. Keeping the
