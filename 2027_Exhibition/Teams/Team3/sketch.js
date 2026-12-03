@@ -33,15 +33,20 @@ const BACKGROUND = {
 
 // ---------------------------------------------------------------------- bars
 const BARS = {
-  count: 5, // bars across the poster. The glass shows each one about four times
+  count: 7, // bars across the poster. The glass shows each one about four times
   thin: 0.1, // width of a bar where it is thinnest, 1 = it touches its neighbours
   thick: 0.5, // width where it is fully swollen
-  swellLength: 0.2, // how long a swelling is along a bar, in poster widths
+  swellLength: 0.4, // how long a swelling is along a bar, in poster widths
   swellSpread: 2.2, // how many neighbouring bars swell together
+  // The next four make the bars wavy while the visitor is walking. With
+  // nobody moving the bars rest flat: straight and in one grey.
   relief: 0.45, // how far a swelling comes toward the viewer: 0 = flat bars,
   //               1 = all the way to the eye. This bends the bars into ribbons
   shade: 0.8, // how much a swelling is lit and a hollow falls into shadow
   //             (0 = every bar one flat grey)
+  fullAt: 0.15, // walking speed that brings the waves to full strength, in room
+  //               widths per second (0.15 = crossing the room in about 7 seconds)
+  calm: 1.5, // seconds the bars take to go flat once the visitor stands still
   seed: 7, // another number gives another pattern of swellings
 };
 
@@ -62,7 +67,7 @@ const CURRENT = {
 const GLASS = {
   ribs: 1, // ribs across the poster; down the poster they keep the same size
   pattern: 'vertical', // "cross", "vertical" or "horizontal" ribs
-  squeeze: 3.2, // every rib shows a slice of the background this many ribs wide,
+  squeeze: 1.2, // every rib shows a slice of the background this many ribs wide,
   //               squeezed to fit. 1 = flat glass, negative = the slice is mirrored
   depth: 0.069, // how far the glass lies behind the screen, in poster widths. It
   //              slides sideways when the visitor walks sideways. 0 = it stays put
@@ -79,9 +84,9 @@ const VIEWER = {
   distance: 0.345, // how far the viewer stands from the screen. Smaller = the layers
   //                slide further and the bars change size more
   eyeHeight: 0.42, // eye level: 0 = top of the poster, 1 = bottom
-  depthNear: 0.01, // how far the bars lie behind the screen when the visitor is
+  depthNear: 0.1, // how far the bars lie behind the screen when the visitor is
   //                 right in front of it
-  depthFar: 1.1, // and when the visitor is at the back of the room. In the middle
+  depthFar: 0.6, // and when the visitor is at the back of the room. In the middle
   //                of the room the bars appear at exactly the size they are drawn
   smoothing: 0.2, // seconds the view takes to follow the visitor
 };
@@ -90,7 +95,7 @@ let backdrop; // what is behind the glass (2D), redrawn every frame
 let glassLayer; // the glass, rendered by a shader (WebGL)
 let glassShader;
 let picture; // BACKGROUND.image, once loaded
-let visitor; // smoothed tracked position (x and y from 0 to 1) and how fast it moves
+let visitor; // smoothed tracked position (x and y from 0 to 1), how fast it moves, and how stirred up the bars are
 const current = { x: 0, y: 0 }; // speed of the flow: across and down, in poster widths per second
 const flow = { x: 0, y: 0 }; // how far the current has carried the swellings, in poster widths
 
@@ -154,7 +159,7 @@ function draw() {
 function followVisitor() {
   const x = constrain(poster.posNormal.x, 0, 1);
   const y = constrain(poster.posNormal.y, 0, 1);
-  if (!visitor) visitor = { x, y, speedX: 0, speedY: 0 };
+  if (!visitor) visitor = { x, y, speedX: 0, speedY: 0, walkX: 0, walkY: 0, stir: 0 };
 
   const seconds = frameSeconds();
   const follow = VIEWER.smoothing > 0 ? 1 - Math.exp(-seconds / VIEWER.smoothing) : 1;
@@ -163,6 +168,21 @@ function followVisitor() {
   visitor.y = lerp(visitor.y, y, follow);
   visitor.speedX = seconds > 0 ? (visitor.x - before.x) / seconds : 0; // room widths per second
   visitor.speedY = seconds > 0 ? (visitor.y - before.y) / seconds : 0; // room depths per second
+
+  // How stirred up the bars are, from 0 (resting flat) to 1 (fully wavy). It
+  // rises quickly when the visitor walks and fades when they stand still.
+  // Walking is the speed averaged over about half a second: the jitter of a
+  // tracked person standing still points in all directions and cancels out,
+  // and whatever is left below STILL does not count.
+  const STILL = 0.03;
+  const average = 1 - Math.exp(-seconds / 0.4);
+  visitor.walkX = lerp(visitor.walkX, visitor.speedX, average);
+  visitor.walkY = lerp(visitor.walkY, visitor.speedY, average);
+  const speed = Math.hypot(visitor.walkX, visitor.walkY);
+  const wanted = constrain((speed - STILL) / Math.max(BARS.fullAt - STILL, 0.001), 0, 1);
+  const time = wanted > visitor.stir ? 0.3 : BARS.calm;
+  visitor.stir = lerp(visitor.stir, wanted, time > 0 ? 1 - Math.exp(-seconds / time) : 1);
+  if (wanted === 0 && visitor.stir < 0.002) visitor.stir = 0; // truly flat at rest
 }
 
 // The current that carries the swellings. Walking sideways sends it across
@@ -328,7 +348,7 @@ function drawBars(g, area, vanish) {
   // How much larger (or smaller) a stretch of bar looks for a swelling from
   // 0 to 1. A swelling of REST stays in the plane of the layer.
   const REST = 0.35;
-  const relief = constrain(BARS.relief, 0, 1.2);
+  const relief = constrain(BARS.relief, 0, 1.2) * visitor.stir;
   const zoom = (swell) => 1 / Math.max(1 - (swell - REST) * relief, 0.25);
 
   // A sunken stretch is drawn closer to the vanishing point, so bars from a
@@ -338,9 +358,13 @@ function drawBars(g, area, vanish) {
   const right = vanish.x + (area.right - vanish.x) * reach;
 
   const gap = width / count; // from the middle of one bar to the middle of the next
-  const steps = 160; // outline points down each bar
-  const top = area.top;
-  const stepY = (area.bottom - area.top) / steps;
+
+  // Outline points down each bar: 12 to every swelling, so a bend stays round
+  // however far away (and small) the layer is, but never more than 360. They
+  // sit at fixed places of the layer, so they do not crawl when the view moves.
+  const stepY = Math.max((BARS.swellLength * width) / 12, (area.bottom - area.top) / 360);
+  const top = Math.floor(area.top / stepY) * stepY;
+  const steps = Math.ceil((area.bottom - top) / stepY);
   const swellSteps = (BARS.swellLength * width) / stepY; // steps along one swelling
 
   // Bars far from the vanishing point first: a swelling that comes forward
@@ -369,19 +393,35 @@ function drawBars(g, area, vanish) {
         x: vanish.x + (x - vanish.x) * z,
         y: top + step * stepY,
         half: 0.5 * gap * lerp(BARS.thin, BARS.thick, swell) * z,
-        grey: Math.round(lerp(BACKGROUND.paper, BACKGROUND.ink, lerp(1, lit, constrain(BARS.shade, 0, 1)))),
+        grey: Math.round(
+          lerp(BACKGROUND.paper, BACKGROUND.ink, lerp(1, lit, constrain(BARS.shade, 0, 1) * visitor.stir)),
+        ),
       };
     });
 
     // One shape per bar, filled with a gradient that follows the light down it.
-    const light = ctx.createLinearGradient(0, area.top, 0, area.bottom);
-    points.forEach((point, step) => {
-      light.addColorStop(step / steps, `rgb(${point.grey}, ${point.grey}, ${point.grey})`);
-    });
+    const light = ctx.createLinearGradient(0, top, 0, top + steps * stepY);
+    for (let step = 0; step <= steps; step += 3) {
+      const grey = points[step].grey;
+      light.addColorStop(step / steps, `rgb(${grey}, ${grey}, ${grey})`);
+    }
     ctx.fillStyle = light;
+
+    // Down the left edge and back up the right one, as one smooth curve: each
+    // outline point pulls the line toward itself instead of being a corner.
+    const edge = (step, side) => [points[step].x + side * points[step].half, points[step].y];
+    const curveTo = (step, next, side) => {
+      const [x1, y1] = edge(step, side);
+      const [x2, y2] = edge(next, side);
+      ctx.quadraticCurveTo(x1, y1, (x1 + x2) / 2, (y1 + y2) / 2);
+    };
     ctx.beginPath();
-    for (let step = 0; step <= steps; step++) ctx.lineTo(points[step].x - points[step].half, points[step].y);
-    for (let step = steps; step >= 0; step--) ctx.lineTo(points[step].x + points[step].half, points[step].y);
+    ctx.moveTo(...edge(0, -1));
+    for (let step = 1; step < steps; step++) curveTo(step, step + 1, -1);
+    ctx.lineTo(...edge(steps, -1));
+    ctx.lineTo(...edge(steps, 1));
+    for (let step = steps - 1; step > 0; step--) curveTo(step, step - 1, 1);
+    ctx.lineTo(...edge(0, 1));
     ctx.closePath();
     ctx.fill();
   }
