@@ -46,7 +46,7 @@ const BARS = {
   //             (0 = every bar one flat grey)
   fullAt: 0.15, // walking speed that brings the waves to full strength, in room
   //               widths per second (0.15 = crossing the room in about 7 seconds)
-  calm: 1.5, // seconds the bars take to go flat once the visitor stands still
+  calm: 0.9, // seconds the bars take to go flat once the visitor stands still
   seed: 7, // another number gives another pattern of swellings
 };
 
@@ -58,7 +58,7 @@ const CURRENT = {
   //            this many poster widths sideways, in the same direction
   along: 1, // a visitor walking the whole depth of the room sends them this many
   //           poster heights down (toward the screen) or up (away from it)
-  inertia: 0.6, // seconds the current takes to pick up, and to calm down again
+  inertia: 0.4, // seconds the current takes to pick up, and to calm down again
   variation: 0.6, // how much the bars differ in speed. 0 = all flow in step,
   //                 0.6 = the slowest at 0.4 and the fastest at 1.6 times the speed above
 };
@@ -171,16 +171,16 @@ function followVisitor() {
 
   // How stirred up the bars are, from 0 (resting flat) to 1 (fully wavy). It
   // rises quickly when the visitor walks and fades when they stand still.
-  // Walking is the speed averaged over about half a second: the jitter of a
-  // tracked person standing still points in all directions and cancels out,
-  // and whatever is left below STILL does not count.
+  // Walking is the speed averaged over about a quarter of a second: the jitter
+  // of a tracked person standing still points in all directions and cancels
+  // out, and whatever is left below STILL does not count.
   const STILL = 0.03;
-  const average = 1 - Math.exp(-seconds / 0.4);
+  const average = 1 - Math.exp(-seconds / 0.25);
   visitor.walkX = lerp(visitor.walkX, visitor.speedX, average);
   visitor.walkY = lerp(visitor.walkY, visitor.speedY, average);
   const speed = Math.hypot(visitor.walkX, visitor.walkY);
   const wanted = constrain((speed - STILL) / Math.max(BARS.fullAt - STILL, 0.001), 0, 1);
-  const time = wanted > visitor.stir ? 0.3 : BARS.calm;
+  const time = wanted > visitor.stir ? 0.2 : BARS.calm;
   visitor.stir = lerp(visitor.stir, wanted, time > 0 ? 1 - Math.exp(-seconds / time) : 1);
   if (wanted === 0 && visitor.stir < 0.002) visitor.stir = 0; // truly flat at rest
 }
