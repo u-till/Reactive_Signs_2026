@@ -76,7 +76,7 @@ const GLASS = {
   ribs: 1, // ribs across the poster
   pattern: 'vertical', // 'cross', 'vertical' or 'horizontal'
   squeeze: 1.2, // background ribs shown per rib, 1 = flat, negative = mirrored
-  depth: 0.069, // glass behind the screen, poster widths, 0 = fixed
+  depth: 0.03, // glass behind the screen, poster widths, 0 = fixed
   seam: 0.14, // groove roundness, 0 = sharp
   relief: 0, // light and shade on the ribs
   shine: 0, // reflection on the ribs
