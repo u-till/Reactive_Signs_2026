@@ -37,7 +37,7 @@ const CURRENT = {
 const SIDES = {
   squeeze: 5, // times thinner and closer at the edge, 1 = off
   from: 0.62, // start: 0 = middle, 1 = edge
-  dissolve: 1, // squeezed bars melt into grain, 0 = off
+  dissolve: 2, // squeezed bars melt into grain, 0 = off
 };
 
 // --- warp: lines where bars swell into lenses, follow the visitor
