@@ -11,15 +11,29 @@
 // glass and the bars slide along with them, and the further back a layer
 // lies, the further it slides. Walking toward the screen brings the bars up
 // close behind the glass, where they look large; walking away lets them sink
-// back, where they look smaller and slide more. Walking also steers the
-// current in the bars: sideways sends the swellings across the bars, toward
-// the screen pulls them down, away pushes them up. With nobody moving they
-// drift slowly downward.
+// back, where they look smaller and slide more.
+//
+// The current that carries the swellings runs down some bars and up others,
+// interlaced, so the swellings of neighbouring bars pass each other. Walking
+// steers it: sideways sends the swellings across the bars, toward the screen
+// drives them onward, down in some bars and up in others, away from the
+// screen sends them back the way they came. With nobody moving they drift
+// slowly onward.
+//
+// The picture is treated like a stipple print. A print has no greys of its
+// own: it makes every grey out of dots, many where the grey is light and few
+// where it is dark, and leaves flat black and flat white clean. So the grain
+// shows wherever an edge is soft. Along the middle of the poster the bars are
+// bold and a little out of focus, further out they are sharp, and toward the
+// left and right edges the poster squeezes them sideways: they get thinner
+// and stand closer together, until they dissolve into grain. All of this
+// belongs to the poster and stays where it is. The bars slide through it when
+// the visitor walks sideways.
 //
 // The poster is black, white and greys only: every tone below is a grey from
 // 0 (black) to 255 (white), and an image is shown in greyscale.
 //
-// Change the look in the five blocks below. To put something else behind the
+// Change the look in the seven blocks below. To put something else behind the
 // glass, edit drawBackdrop().
 
 // ---------------------------------------------------------------- background
@@ -51,16 +65,58 @@ const BARS = {
 };
 
 // ------------------------------------------------------------------- current
-// What flows through the bars and carries the swellings along.
+// What flows through the bars and carries the swellings along. It runs down
+// some bars and up others.
 const CURRENT = {
-  idle: 0.065, // slow downward drift when nobody moves, in poster heights per second
+  idle: 0.065, // slow drift when nobody moves, in poster heights per second
+  directions: 'duuddudu', // which way each bar flows, from left to right: d = down,
+  //                         u = up. The pattern repeats across the bars. As many d
+  //                         as u keeps the poster in balance. "du" = strictly
+  //                         alternating, "d" = everything flows down
   across: 1, // a visitor walking the whole width of the room sends the swellings
   //            this many poster widths sideways, in the same direction
   along: 1, // a visitor walking the whole depth of the room sends them this many
-  //           poster heights down (toward the screen) or up (away from it)
+  //           poster heights along the bars. Walking toward the screen sends them
+  //           on the way their bar flows, walking away sends them back
   inertia: 0.4, // seconds the current takes to pick up, and to calm down again
-  variation: 0.6, // how much the bars differ in speed. 0 = all flow in step,
+  variation: 0.6, // how much the bars differ in speed. 0 = all equally fast,
   //                 0.6 = the slowest at 0.4 and the fastest at 1.6 times the speed above
+};
+
+// --------------------------------------------------------------------- sides
+// Toward the left and right edges of the poster the bars are squeezed
+// sideways: thinner and closer together the further out they stand, and at
+// the very edge they dissolve into grain. This belongs to the poster, not to
+// the bars. When the visitor walks sideways the bars slide through it: on one
+// side they thin out and dissolve, on the other they come out of the grain
+// and fill out. The middle stays bold.
+const SIDES = {
+  squeeze: 5, // how many times thinner and closer together the bars are at the
+  //             very edge than in the middle. 1 = off: the same everywhere
+  from: 0.62, // where the squeezing begins: 0 = right in the middle of the poster,
+  //             1 = only at the very edge. From there it grows steadily outward
+  dissolve: 1, // how far the squeezed bars run into each other on their way to the
+  //              edge. 0 = off: they keep their edges. 1 = at the very edge
+  //              nothing but grain is left of them
+};
+
+// --------------------------------------------------------------------- print
+// The stipple print. It has two inks, the two greys of BACKGROUND, and makes
+// every grey in between out of dots. Flat black and flat white stay clean, so
+// the grain only shows where there are greys: on soft edges (soft below, and
+// SIDES.dissolve) and on the light and shade of the ribbons while the visitor
+// walks. The dots sit still on the poster, like dots on paper, and the
+// picture moves through them.
+const PRINT = {
+  grain: 0.6, // how much of every grey is turned into dots. 0 = off: smooth greys.
+  //             1 = nothing but dots in the two inks, as in a real stipple print
+  dot: 1, // size of a dot, in poster pixels
+  soft: 0.25, // how far out of focus the bars are along the middle of the poster:
+  //             the width of the soft rim on their edges, 1 = as wide as the
+  //             distance between two bars. Further out the bars get sharper,
+  //             half-way to the sides they are almost sharp. 0 = off: sharp
+  //             edges everywhere
+  seed: 4, // another number scatters the dots differently
 };
 
 // --------------------------------------------------------------------- glass
@@ -96,7 +152,7 @@ let glassLayer; // the glass, rendered by a shader (WebGL)
 let glassShader;
 let picture; // BACKGROUND.image, once loaded
 let visitor; // smoothed tracked position (x and y from 0 to 1), how fast it moves, and how stirred up the bars are
-const current = { x: 0, y: 0 }; // speed of the flow: across and down, in poster widths per second
+const current = { x: 0, y: 0 }; // speed of the flow: across and along the bars, in poster widths per second
 const flow = { x: 0, y: 0 }; // how far the current has carried the swellings, in poster widths
 
 async function setup() {
@@ -146,6 +202,23 @@ function draw() {
   glassShader.setUniform('uRelief', GLASS.relief);
   glassShader.setUniform('uShine', GLASS.shine);
   glassShader.setUniform('uTone', GLASS.tone / 255);
+  // The print: its two inks, its grain, and how soft the picture is where.
+  const from = constrain(SIDES.from, 0, 1);
+  glassShader.setUniform('uInks', [
+    Math.min(BACKGROUND.paper, BACKGROUND.ink) / 255,
+    Math.max(BACKGROUND.paper, BACKGROUND.ink) / 255,
+  ]);
+  glassShader.setUniform('uGrain', constrain(PRINT.grain, 0, 1));
+  glassShader.setUniform('uDot', Math.max(PRINT.dot, 0.25));
+  glassShader.setUniform('uScatter', PRINT.seed);
+  glassShader.setUniform('uSoft', Math.max(PRINT.soft, 0));
+  glassShader.setUniform('uSides', [
+    from,
+    Math.max(SIDES.squeeze, 0.05),
+    from < 1 ? Math.max(SIDES.dissolve, 0) : 0,
+  ]);
+  // From one bar to the next, as large as it appears right now, in pixels.
+  glassShader.setUniform('uSpacing', (width / Math.max(Math.round(BARS.count), 1)) * layer.scale);
   glassLayer.plane(width, height);
 
   image(glassLayer, 0, 0, width, height);
@@ -186,9 +259,10 @@ function followVisitor() {
 }
 
 // The current that carries the swellings. Walking sideways sends it across
-// the bars, walking toward the screen pulls it down them, walking away pushes
-// it up. It has inertia, and without movement it settles into a slow downward
-// drift.
+// the bars. Along the bars it runs onward when the visitor walks toward the
+// screen and backward when they walk away; onward is down in some bars and up
+// in others (see barSpeed). It has inertia, and without movement it settles
+// into a slow onward drift.
 function steerCurrent() {
   const seconds = frameSeconds();
   const tall = height / width;
@@ -341,6 +415,7 @@ function drawBackdrop(g, area, vanish) {
 // current carries that field along. Where a bar swells it also comes toward
 // the viewer: it looks wider there, it moves sideways, away from the
 // vanishing point (which is what bends the bar), and it catches more light.
+// Last of all the sides of the poster squeeze the bars together (SIDES).
 function drawBars(g, area, vanish) {
   const count = Math.round(BARS.count);
   if (count < 1) return;
@@ -351,11 +426,13 @@ function drawBars(g, area, vanish) {
   const relief = constrain(BARS.relief, 0, 1.2) * visitor.stir;
   const zoom = (swell) => 1 / Math.max(1 - (swell - REST) * relief, 0.25);
 
-  // A sunken stretch is drawn closer to the vanishing point, so bars from a
-  // little outside the visible area can come into view.
+  // The squeezed sides of the poster show more of the layer than would fit
+  // there otherwise, and a sunken stretch is drawn closer to the vanishing
+  // point. Both let bars from outside the visible area come into view.
+  const sides = sideSqueeze(area);
   const reach = 1 / zoom(0);
-  const left = vanish.x + (area.left - vanish.x) * reach;
-  const right = vanish.x + (area.right - vanish.x) * reach;
+  const left = vanish.x + (sides.open(area.left) - vanish.x) * reach;
+  const right = vanish.x + (sides.open(area.right) - vanish.x) * reach;
 
   const gap = width / count; // from the middle of one bar to the middle of the next
 
@@ -409,7 +486,8 @@ function drawBars(g, area, vanish) {
 
     // Down the left edge and back up the right one, as one smooth curve: each
     // outline point pulls the line toward itself instead of being a corner.
-    const edge = (step, side) => [points[step].x + side * points[step].half, points[step].y];
+    // Each edge is squeezed on its own, so a bar gets narrower and moves inward.
+    const edge = (step, side) => [sides.close(points[step].x + side * points[step].half), points[step].y];
     const curveTo = (step, next, side) => {
       const [x1, y1] = edge(step, side);
       const [x2, y2] = edge(next, side);
@@ -427,16 +505,63 @@ function drawBars(g, area, vanish) {
   }
 }
 
-// How fast the current runs down one bar, compared with the others: every bar
-// gets its own fixed share, so the swellings do not travel down side by side.
+// The squeeze toward the left and right edges of the poster (SIDES). It is
+// laid over the part of the layer that can be seen, so it stays where it is
+// on the poster while the layer slides underneath. From SIDES.from outward
+// everything gets steadily narrower, down to 1 / SIDES.squeeze of its width at
+// the edge of what can be seen. Returns two things to do with a sideways
+// position of the layer:
+//   open(x)   where the point seen at x would lie without the squeeze
+//   close(x)  where the point x of the layer is seen once it is squeezed
+function sideSqueeze(area) {
+  const middle = (area.left + area.right) / 2; // the centre line of the poster
+  const half = (area.right - area.left) / 2; // from there to the edge of what can be seen
+  const from = constrain(SIDES.from, 0, 1);
+  const most = Math.max(SIDES.squeeze, 0.05);
+  const same = (x) => x; // no squeeze: every point stays exactly where it is
+  if (from >= 1 || most === 1 || half <= 0) return { open: same, close: same };
+
+  // Distances from the centre line, 1 = the edge. Between `from` and 1 the
+  // squeeze grows from 1 to `most`, beyond the edge it stays at `most`.
+  const growth = (most - 1) / (1 - from);
+  const edge = 1 + ((most - 1) * (1 - from)) / 2; // where the edge would lie without the squeeze
+  const open = (a) => {
+    if (a <= from) return a;
+    if (a <= 1) return a + (growth * (a - from) ** 2) / 2;
+    return edge + most * (a - 1);
+  };
+  const close = (q) => {
+    if (q <= from) return q;
+    if (q > edge) return 1 + (q - edge) / most;
+    return from + (Math.sqrt(1 + 2 * growth * (q - from)) - 1) / growth;
+  };
+  const bothSides = (bend) => (x) => middle + Math.sign(x - middle) * bend(Math.abs(x - middle) / half) * half;
+  return { open: bothSides(open), close: bothSides(close) };
+}
+
+// How fast the current runs along one bar, compared with the others, and
+// which way: above zero it runs down the bar, below zero up it. Every bar
+// gets its own fixed share of the speed, so the swellings do not travel side
+// by side.
 function barSpeed(i) {
   const scrambled = Math.sin(i * 127.1 + BARS.seed * 311.7) * 43758.5453;
   const share = scrambled - Math.floor(scrambled); // 0 … 1, different for every bar
-  return 1 + CURRENT.variation * (2 * share - 1);
+  return barDirection(i) * (1 + CURRENT.variation * (2 * share - 1));
+}
+
+// Which way the current runs along a bar: 1 = down, -1 = up. The letters of
+// CURRENT.directions are handed out to the bars from left to right, over and
+// over. Bar 0 is the leftmost bar of the poster seen from the middle of the
+// room.
+function barDirection(i) {
+  const letters = String(CURRENT.directions ?? '').toLowerCase().replace(/[^du]/g, '');
+  if (!letters) return 1; // no d or u given: every bar flows down
+  const place = ((i % letters.length) + letters.length) % letters.length;
+  return letters[place] === 'u' ? -1 : 1;
 }
 
 // How swollen a bar is at a point of the layer, from 0 to 1. `speed` is that
-// bar's share of the downward flow.
+// bar's share of the flow along the bars, from barSpeed.
 function barSwell(x, y, speed = 1) {
   const across = (x / width - flow.x) / Math.max(BARS.swellSpread / BARS.count, 0.001);
   const along = (y / width - flow.y * speed) / Math.max(BARS.swellLength, 0.001);
@@ -500,6 +625,14 @@ uniform float uSeam;
 uniform float uRelief;
 uniform float uShine;
 uniform float uTone;       // grey of the glass, 0..1
+uniform vec2 uInks;        // the two inks of the print: the darker and the lighter grey, 0..1
+uniform float uGrain;      // how much of every grey becomes dots, 0..1
+uniform float uDot;        // size of a dot, poster px
+uniform float uScatter;    // another number, another scatter of dots
+uniform float uSoft;       // width of a soft rim along the middle of the poster, in bar spacings
+uniform vec3 uSides;       // the squeeze toward the sides: where it begins (0..1), how strong
+                           // it gets, and how far the bars dissolve
+uniform float uSpacing;    // from one bar to the next as it appears right now, px
 
 const int SAMPLES = ${samples};
 const vec3 LIGHT = vec3(-0.45, -0.72, 0.53); // toward the light: upper left, in front of the glass
@@ -510,6 +643,29 @@ vec2 rib(float s) {
   float u = 2.0 * fract(s) - 1.0;
   float groove = smoothstep(1.0 - max(uSeam, 0.001), 1.0, abs(u));
   return vec2(u * (1.0 - groove), groove);
+}
+
+// A number from 0 to 1 for every dot of the print, without any order. It
+// depends on nothing but the place of the dot, so the grain never moves or
+// flickers: the picture changes underneath it.
+float scatter(vec2 place) {
+  vec3 p = fract((place + mod(uScatter, 61.0) * vec2(37.0, 91.0)).xyx * 0.1031);
+  p += dot(p, p.yzx + 33.33);
+  return fract((p.x + p.y) * p.z);
+}
+
+// How wide the soft rim of an edge is at B, a place behind the glass, in px.
+// Along the middle of the poster the picture is out of focus, further out it
+// sharpens. Then, where the sides squeeze the bars, every edge is spread
+// wider and wider, until the bars have run into each other. Both are counted
+// in bar spacings, so the squeeze narrows the rims together with the bars.
+float rimAt(vec2 B) {
+  float outward = abs(B.x - 0.5 * uPoster.x) / (0.5 * uPoster.x + uBleed); // 0 = middle, 1 = edge
+  float rim = uSoft * mix(0.15, 1.0, 1.0 - smoothstep(0.1, 0.5, outward));
+
+  float into = clamp((outward - uSides.x) / max(1.0 - uSides.x, 0.001), 0.0, 1.0);
+  rim += 2.0 * uSides.z * into * into * into;
+  return rim * uSpacing / (1.0 + (uSides.y - 1.0) * into);
 }
 
 // Grey of the backdrop at a point of the poster plane.
@@ -524,20 +680,33 @@ float streak(float push, vec2 halfway) {
   return pow(max(dot(normalize(vec2(0.55 * push, 1.0)), normalize(halfway)), 0.0), 260.0);
 }
 
-// The grey seen at point P of the poster.
-float look(vec2 P) {
-  // The glass: where P sits on its vertical and on its horizontal rib.
+// The glass at point P of the poster: where P sits on its vertical and on its
+// horizontal rib, and how far that pushes the view aside, in px.
+vec2 pushAt(vec2 P, out vec2 ribX, out vec2 ribY) {
   vec2 size = uPoster / max(uRibs, 1.0);
   vec2 on = step(0.5, uRibs);
-  vec2 ribX = rib((P.x - uSlide) / size.x) * on.x;
-  vec2 ribY = rib(P.y / size.y) * on.y;
-  vec2 push = 0.5 * (uSqueeze - 1.0) * size * vec2(ribX.x, ribY.x);
+  ribX = rib((P.x - uSlide) / size.x) * on.x;
+  ribY = rib(P.y / size.y) * on.y;
+  return 0.5 * (uSqueeze - 1.0) * size * vec2(ribX.x, ribY.x);
+}
 
-  float grey = backdropAt(P + push) * uTone;
+// The grey seen at point P of the poster, looking a few px (aside) to the side
+// of where the glass sends the view. Also hands back the grey that lies behind
+// the glass there (tone) and how much of it the glass lets through (clear).
+float look(vec2 P, float aside, out float tone, out float clear) {
+  vec2 ribX, ribY;
+  vec2 push = pushAt(P, ribX, ribY);
+  vec2 on = step(0.5, uRibs);
+
+  tone = backdropAt(P + push + vec2(aside, 0.0));
+  float grey = tone * uTone;
 
   // A lit and a shaded flank on every rib, dark grooves, and a streak of light.
-  grey *= 1.0 + uRelief * (ribX.x * LIGHT.x + 0.7 * ribY.x * LIGHT.y);
-  grey *= 1.0 - 0.75 * uRelief * (ribX.y + 0.7 * ribY.y);
+  float flank = 1.0 + uRelief * (ribX.x * LIGHT.x + 0.7 * ribY.x * LIGHT.y);
+  float groove = 1.0 - 0.75 * uRelief * (ribX.y + 0.7 * ribY.y);
+  grey *= flank;
+  grey *= groove;
+  clear = uTone * flank * groove;
   vec3 halfway = normalize(LIGHT + vec3(0.0, 0.0, 1.0));
   grey += uShine * (streak(ribX.x, halfway.xz) * on.x + 0.6 * streak(ribY.x, halfway.yz) * on.y);
 
@@ -546,14 +715,65 @@ float look(vec2 P) {
 
 void main() {
   vec2 P = vPos * uPoster;
-  float sum = 0.0;
+  float count = float(SAMPLES * SAMPLES);
+
+  // The dot of the print that P lies in, and its two numbers: how light a
+  // grey has to be for this dot to be printed in the lighter ink, and which
+  // of the lines of sight below decides it.
+  vec2 dotAt = floor(P / uDot);
+  float needs = mix(0.004, 0.996, scatter(dotAt));
+  float which = scatter(dotAt + 0.5) * count;
+
+  // How wide a soft rim is here.
+  vec2 ribX, ribY;
+  float rim = rimAt(P + pushAt(P, ribX, ribY));
+
+  // A soft edge: the lines of sight fan out sideways over the rim, most of
+  // them near its middle. Averaged they give a smooth soft edge. One of them
+  // alone gives a sharp edge, in a slightly different place for every dot,
+  // and that is the same soft edge made of grain. With grain every dot shifts
+  // its fan a little, by its own amount. Without, neighbouring pixels take
+  // turns in a fixed order, which looks smooth.
+  vec2 pixel = mod(floor(P / uPixel), 2.0);
+  float turn = (2.0 * abs(pixel.x - pixel.y) + pixel.y + 0.5) / 4.0;
+  float shift = mix(turn, fract(which), min(4.0 * uGrain, 1.0));
+
+  float range = uInks.y - uInks.x;
+  float sum = 0.0;    // the smooth picture
+  float shares = 0.0; // how much of it is the lighter ink
+  float dots = 0.0;   // the same, printed
+  float clears = 0.0; // how much the glass lets through
+  float chosen = 0.0; // the print along the one line of sight that decides
   for (int i = 0; i < SAMPLES; i++) {
     for (int j = 0; j < SAMPLES; j++) {
       vec2 offset = (vec2(float(i), float(j)) + 0.5) / float(SAMPLES) - 0.5;
-      sum += look(P + offset * uPixel);
+      float number = float(i * SAMPLES + j);
+      float fan = 2.0 * (number + shift) / count - 1.0; // -1..1
+      float aside = 0.5 * rim * fan * abs(fan);
+
+      float tone, clear;
+      sum += look(P + offset * uPixel, aside, tone, clear);
+
+      // The print: the lighter ink where the grey is light enough for this
+      // dot, the darker ink where it is not. (The share is squared so that
+      // the dots of a grey look as light, taken together, as the grey itself:
+      // a grey half-way between the inks gives off about a quarter of the
+      // light.)
+      float share = range < 0.004 ? 0.0 : clamp((tone - uInks.x) / range, 0.0, 1.0);
+      float printed = step(needs, share * share);
+      shares += share;
+      dots += printed;
+      clears += clear;
+      if (abs(number - floor(which)) < 0.5) chosen = printed;
     }
   }
-  gl_FragColor = vec4(vec3(sum / float(SAMPLES * SAMPLES)), 1.0);
+
+  // A sharp edge keeps its smooth outline (all lines of sight count), a soft
+  // rim turns into grain (only the chosen one counts). uGrain mixes the print
+  // into the smooth picture.
+  float stipple = mix(dots / count, chosen, smoothstep(0.0, 1.0, rim));
+  float grey = sum / count + uGrain * (stipple - shares / count) * range * (clears / count);
+  gl_FragColor = vec4(vec3(grey), 1.0);
 }
 `;
 }
