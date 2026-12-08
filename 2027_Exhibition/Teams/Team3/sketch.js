@@ -41,16 +41,26 @@ const SIDES = {
 };
 
 // --- warp: lines where bars swell into lenses, follow the visitor
+// amount, bundle, lines, spacing: with the visitor in the middle
 const WARP = {
-  amount: 0.65, // 0 = off, 1 = pulled into a point
+  amount: 0.25, // 0 = off, 1 = pulled into a point
   widen: 'bars', // 'bars' = bars swell into lenses, 'gaps' = gaps open, bars pinch
-  bundle: 2, // bars per lens
+  bundle: 1, // bars per lens
   lines: 3, // lines above each other, 0 = off
   spacing: 0.35, // line to line, poster heights
   reach: 0.1, // how far up and down a line pulls, poster heights
   far: 0.2, // middle line height, visitor far: 0 = top, 1 = bottom
   near: 0.8, // middle line height, visitor close
   tilt: 6, // degrees, tips down toward the visitor's side, 0 = level
+};
+
+// --- corners: the warp turns into these toward each corner of the room
+const CORNERS = {
+  pull: 1, // 0 = off, same warp everywhere
+  farLeft: { lines: 8, spacing: 0.15, amount: 0.7 }, // rows of beads
+  farRight: { lines: 6, spacing: 0.2, bundle: 3, amount: 1 }, // net
+  nearLeft: { bundle: 6, spacing: 0.45, amount: 1 }, // giant lenses
+  nearRight: { lines: 5, spacing: 0.25, amount: 1 }, // honeycomb, every bar a lens
 };
 
 // --- print: greys become dots
@@ -68,8 +78,8 @@ const GLASS = {
   squeeze: 1.2, // background ribs shown per rib, 1 = flat, negative = mirrored
   depth: 0.069, // glass behind the screen, poster widths, 0 = fixed
   seam: 0.14, // groove roundness, 0 = sharp
-  relief: 0.1, // light and shade on the ribs
-  shine: 0.1, // reflection on the ribs
+  relief: 0, // light and shade on the ribs
+  shine: 0, // reflection on the ribs
   tone: 242, // glass grey, 255 = clear
 };
 
@@ -331,9 +341,17 @@ function drawBars(g, area, vanish) {
   const right = vanish.x + (sides.open(area.right) - vanish.x) * reach;
 
   const gap = width / count; // bar to bar
-  const warp = warpLines(area);
-  const bundle = Math.max(1, Math.round(WARP.bundle));
+  const here = warpHere();
+  const warp = warpLines(area, here);
   const lens = WARP.widen !== 'gaps'; // bars widen
+  // bundle between two whole sizes: knots in between
+  const bundle = Math.max(here.bundle, 1);
+  const small = Math.floor(bundle);
+  const knotsOf = (i, size) => {
+    const cell = Math.floor(i / size);
+    const knot = (cell * size + size / 2 + (lens ? 0.5 : 0)) * gap;
+    return [lens && i === cell * size ? knot - size * gap : knot, knot]; // lens bar: edges pulled apart
+  };
 
   // outline step: 12 points per swelling, at most 360
   const stepY = Math.max((BARS.swellLength * width) / 12, (area.bottom - area.top) / 360);
@@ -350,10 +368,10 @@ function drawBars(g, area, vanish) {
   for (const i of bars) {
     const x = (i + 0.5) * gap;
     const speed = barSpeed(i);
-    // pull centres; a lens bar has its edges pulled apart
-    const cell = Math.floor(i / bundle);
-    const knot = (cell * bundle + bundle / 2 + (lens ? 0.5 : 0)) * gap;
-    const knots = { left: lens && i === cell * bundle ? knot - bundle * gap : knot, right: knot };
+    // pull centres of the left and right edge
+    const [left0, right0] = knotsOf(i, small);
+    const [left1, right1] = knotsOf(i, small + 1);
+    const knots = { left: lerp(left0, left1, bundle - small), right: lerp(right0, right1, bundle - small) };
     const swells = [];
     for (let step = 0; step <= steps; step++) swells.push(barSwell(x, top + step * stepY, speed));
 
@@ -380,7 +398,7 @@ function drawBars(g, area, vanish) {
       outline = points.slice();
       for (const line of warp.lines) {
         for (const part of [-1, -0.5, 0, 0.5, 1]) {
-          const y = warp.y(x) + line + part * warp.reach;
+          const y = warp.y(x) + line.y + part * warp.reach;
           if (y <= top || y >= top + steps * stepY) continue;
           const swell = barSwell(x, y, speed);
           const z = zoom(swell);
@@ -432,26 +450,47 @@ function drawBars(g, area, vanish) {
   }
 }
 
+// Warp at the visitor's place: WARP in the middle, CORNERS toward each corner.
+function warpHere() {
+  const here = { amount: WARP.amount, bundle: WARP.bundle, lines: WARP.lines, spacing: WARP.spacing };
+  const places = { farLeft: [0, 0], farRight: [1, 0], nearLeft: [0, 1], nearRight: [1, 1] };
+  const START = 0.65; // distance to a corner where its pull starts, middle = 0.71
+  for (const [name, [x, y]] of Object.entries(places)) {
+    const away = Math.hypot(visitor.x - x, visitor.y - y);
+    const pull = constrain(1 - away / START, 0, 1) * constrain(CORNERS.pull, 0, 1); // 1 = in the corner
+    for (const key in CORNERS[name]) {
+      if (key in here) here[key] += (CORNERS[name][key] - WARP[key]) * pull;
+    }
+  }
+  return here;
+}
+
 // Warp lines in layer coordinates, null = off. Height from near/far, tilt from left/right.
-function warpLines(area) {
-  const amount = constrain(WARP.amount, 0, 1);
-  const count = Math.round(WARP.lines);
-  if (amount <= 0 || !(WARP.reach > 0) || !(count >= 1)) return null;
+function warpLines(area, here) {
+  const amount = constrain(here.amount, 0, 1);
+  const count = Math.min(here.lines, 40);
+  if (!(amount > 0) || !(WARP.reach > 0) || !(count > 0)) return null;
   const margin = bleed();
   const perPixel = (area.bottom - area.top) / (height + 2 * margin); // layer px per poster px
   const at = lerp(WARP.far, WARP.near, visitor.y); // middle line, 0 = top, 1 = bottom
   const middle = { x: (area.left + area.right) / 2, y: area.top + (margin + at * height) * perPixel };
   const slope = Math.tan((WARP.tilt * Math.PI) / 180) * (2 * visitor.x - 1);
-  const reach = WARP.reach * height * perPixel;
+  const reach = Math.min(WARP.reach, here.spacing / 2) * height * perPixel; // lines never overlap
   const y = (px) => middle.y + slope * (px - middle.x); // middle line height at px
-  // each line, measured from the middle one
+  // each line: y from the middle one, strength; the last one grows in
   const lines = [];
-  for (let k = 0; k < count; k++) lines.push((k - (count - 1) / 2) * WARP.spacing * height * perPixel);
+  for (let k = 0; k < count; k++) {
+    lines.push({ y: (k - (count - 1) / 2) * here.spacing * height * perPixel, strength: Math.min(count - k, 1) });
+  }
   // sideways scale: 1 = untouched, smallest on a line
   const scale = (px, py) => {
     const fromMiddle = py - y(px);
-    const off = Math.min(...lines.map((line) => Math.abs(fromMiddle - line))) / reach;
-    return off < 1 ? 1 - amount * Math.cos((Math.PI / 2) * off) ** 2 : 1;
+    let least = 1;
+    for (const line of lines) {
+      const off = Math.abs(fromMiddle - line.y) / reach;
+      if (off < 1) least = Math.min(least, 1 - amount * line.strength * Math.cos((Math.PI / 2) * off) ** 2);
+    }
+    return least;
   };
   return { y, lines, reach, scale };
 }
@@ -627,7 +666,8 @@ float look(vec2 P, float aside, out float tone, out float clear) {
   grey *= groove;
   clear = uTone * flank * groove;
   vec3 halfway = normalize(LIGHT + vec3(0.0, 0.0, 1.0));
-  grey += uShine * (streak(ribX.x, halfway.xz) * on.x + 0.6 * streak(ribY.x, halfway.yz) * on.y);
+  vec2 body = 1.0 - smoothstep(0.0, 0.25, vec2(ribX.y, ribY.y)); // no streak in the groove
+  grey += uShine * (streak(ribX.x, halfway.xz) * on.x * body.x + 0.6 * streak(ribY.x, halfway.yz) * on.y * body.y);
 
   return grey;
 }
